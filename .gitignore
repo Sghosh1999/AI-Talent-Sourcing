@@ -33,6 +33,11 @@ wheels/
 # Vector stores
 vector_stores/
 
+# PDF files (resumes)
+*.pdf
+Resume Database/
+app/Resume Database/
+
 # IDE
 .vscode/
 .idea/

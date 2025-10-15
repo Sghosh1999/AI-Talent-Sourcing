@@ -310,3 +310,59 @@ langchain==0.3.24
 - Automated interview summary generation
 - Searchable interview transcript database
 - Performance analytics and hiring insights
+
+## Contributing
+
+We welcome contributions! Here's how you can help:
+
+### 🚀 Getting Started
+1. Fork the repository
+2. Clone your fork: `git clone https://github.com/yourusername/AI-Talent-Sourcing.git`
+3. Add upstream remote: `git remote add upstream https://github.com/original-repo/AI-Talent-Sourcing.git`
+4. Create a feature branch: `git checkout -b feature/your-feature-name`
+5. Set up the development environment following the Setup instructions
+
+### 🔄 Syncing with Main
+Keep your fork updated with the main repository:
+
+```bash
+# Fetch latest changes from upstream
+git fetch upstream
+
+# Switch to main branch
+git checkout main
+
+# Merge upstream changes
+git merge upstream/main
+
+# Push updates to your fork
+git push origin main
+
+# Update your feature branch (optional)
+git checkout feature/your-feature-name
+git rebase main
+```
+
+### 💡 Ways to Contribute
+- **Bug Fixes**: Report and fix issues
+- **Feature Development**: Implement items from Future Improvements
+- **Documentation**: Improve README, add code comments
+- **Testing**: Add unit tests and integration tests
+- **Performance**: Optimize search algorithms and database queries
+- **UI/UX**: Enhance Streamlit frontend design
+
+### 📝 Contribution Guidelines
+- Follow existing code style and structure
+- Add docstrings to new functions and classes
+- Test your changes thoroughly
+- Update documentation for new features
+- Submit pull requests with clear descriptions
+
+### 🐛 Reporting Issues
+- Use GitHub Issues to report bugs
+- Include steps to reproduce the problem
+- Provide system information and error logs
+- Suggest potential solutions if possible
+
+### 📧 Contact
+For questions or discussions, please open an issue or reach out to the maintainers.
