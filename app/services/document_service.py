@@ -16,7 +16,7 @@ class DocumentService:
         self.llm = ChatGroq(
                 model="llama-3.1-8b-instant",
                 temperature=0,
-                api_key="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"
+                api_key="...."
             )
         self.vectorstore_path = "vector_stores/resume_vectorstore"
         

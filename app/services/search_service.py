@@ -27,7 +27,7 @@ class SearchService:
             max_tokens=1000,
             timeout=10,
             max_retries=1,
-            api_key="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"
+            api_key="...."
         )
         self.parser = JsonOutputParser(pydantic_object=CandidateScore)
         self._vectorstore = None
