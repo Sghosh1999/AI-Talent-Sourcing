@@ -6,7 +6,7 @@ from langchain.prompts import PromptTemplate
 from langchain_core.output_parsers import JsonOutputParser
 from pydantic import BaseModel, Field
 import sqlite3
-import json
+from config import *
 
 class CandidateScore(BaseModel):
     name: str = Field(description="Candidate's full name")
@@ -19,182 +19,115 @@ class CandidateScore(BaseModel):
 
 class SearchService:
     def __init__(self):
-        self.embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-mpnet-base-v2")
-        self.vectorstore_path = "vector_stores/resume_vectorstore"
+        self.embeddings = HuggingFaceEmbeddings(model_name=EMBEDDINGS_MODEL)
         self.llm = ChatGroq(
-            model="llama-3.1-8b-instant",
-            temperature=0,
-            max_tokens=1000,
-            timeout=10,
-            max_retries=1,
-            api_key="...."
+            model=LLM_MODEL,
+            temperature=LLM_TEMPERATURE,
+            max_tokens=LLM_MAX_TOKENS,
+            timeout=LLM_TIMEOUT,
+            max_retries=LLM_MAX_RETRIES,
+            api_key=GROQ_API_KEY
         )
         self.parser = JsonOutputParser(pydantic_object=CandidateScore)
-        self._vectorstore = None
-        self._db_cache = {}
         
     def search_resumes(self, job_id: str, skills: list, top_k: int = 10):
-        """Search resumes based on job requirements and skills"""
+        """Search resumes based on job requirements and skills using database resume summaries"""
         try:
-            # Load vectorstore once and cache
-            if self._vectorstore is None:
-                if not os.path.exists(self.vectorstore_path):
-                    return [], None
-                self._vectorstore = FAISS.load_local(self.vectorstore_path, self.embeddings, allow_dangerous_deserialization=True)
+            # Query database for completed documents with summaries
+            conn = sqlite3.connect(DATABASE_PATH)
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT doc_id, filename, resume_summary 
+                FROM documents 
+                WHERE extraction_status = 'completed' AND resume_summary IS NOT NULL
+            """)
+            documents = cursor.fetchall()
+            conn.close()
             
-            # Create optimized search query
-            query = " ".join(skills)  # Simplified query
-            
-            # Search with exact top_k needed
-            docs = self._vectorstore.similarity_search(query, k=top_k * 2)
-            
-            # Extract unique doc_ids efficiently
-            doc_ids = list(dict.fromkeys([doc.metadata['doc_id'] for doc in docs]))
-            
-            # Batch database query
-            if not self._db_cache:
-                self._load_db_cache()
+            if not documents:
+                return [], None
             
             results = []
             summaries = []
             
-            # Process only top candidates
-            for doc_id in doc_ids[:top_k]:
-                if doc_id in self._db_cache:
-                    filename, summary = self._db_cache[doc_id]
-                    
-                    # Get first chunk only for speed
-                    doc_chunk = next((doc.page_content for doc in docs if doc.metadata['doc_id'] == doc_id), "")
-                    
-                    # Quick scoring using summary only
-                    candidate_info = self._quick_score_resume(summary or doc_chunk[:1000], skills)
+            # Process each document
+            for doc_id, filename, summary in documents:
+                if summary:
+                    # Use score_resume for detailed analysis
+                    candidate_info = self._score_resume(summary, summary, skills, job_id)
                     if candidate_info:
                         candidate_info['doc_id'] = doc_id
                         candidate_info['filename'] = filename
-                        candidate_info['resume_summary'] = summary or "No summary available"
+                        candidate_info['resume_summary'] = summary
                         results.append(candidate_info)
-                        
-                        if summary:
-                            summaries.append(f"**{filename}**: {summary[:200]}...")  # Truncate for speed
+                        summaries.append(f"**{filename}**: {summary[:200]}...")
             
-            # Sort by match score
+            # Sort by match score and return top_k
             results.sort(key=lambda x: x.get('match_score', 0), reverse=True)
+            # Generate report
+            report = None
+            if results:
+                report_summaries = [f"**{r['name']} ({r['filename']})**: {r['resume_summary'][:200]}..." 
+                                  for r in results[:5] if r.get('resume_summary')]
+                if report_summaries:
+                    report = self._generate_markdown_report(job_id, skills, report_summaries)
             
-            # Skip report generation for speed (generate on demand)
-            return results[:top_k], None
+            return results[:top_k], report
             
         except Exception as e:
             print(f"Search error: {e}")
             return [], None
     
-    def _load_db_cache(self):
-        """Load all completed documents into cache"""
-        conn = sqlite3.connect('documents.db')
-        cursor = conn.cursor()
-        cursor.execute("SELECT doc_id, filename, resume_summary FROM documents WHERE extraction_status = 'completed'")
-        for row in cursor.fetchall():
-            self._db_cache[row[0]] = (row[1], row[2])
-        conn.close()
+
     
-    def _quick_score_resume(self, text: str, required_skills: list):
-        """Quick scoring using LLM for extraction"""
-        try:
-            # Use LLM for extraction instead of regex
-            prompt = PromptTemplate(
-                template="""
-                Extract the following information from this resume summary:
-                - Name (full name of the person)
-                - Phone number 
-                - Email address
-                - Current company
-                - Years of experience
-                - Skills that match: {skills}
-                
-                Resume text: {text}
-                
-                {format_instructions}
-                """,
-                input_variables=["text", "skills"],
-                partial_variables={"format_instructions": self.parser.get_format_instructions()}
-            )
-            
-            chain = prompt | self.llm | self.parser
-            result = chain.invoke({
-                "text": text[:2000],
-                "skills": ", ".join(required_skills)
-            })
-            
-            # Calculate match score
-            text_lower = text.lower()
-            skill_matches = [skill for skill in required_skills if skill.lower() in text_lower]
-            match_score = min(int((len(skill_matches) / len(required_skills)) * 100), 100)
-            
-            if isinstance(result, dict):
-                result['match_score'] = match_score
-                # Ensure all fields are strings except match_score
-                for key, value in result.items():
-                    if key != 'match_score' and isinstance(value, list):
-                        result[key] = ", ".join(value)
-                return result
-            
-            return self._get_default_candidate_info()
-            
-        except Exception as e:
-            print(f"Quick scoring error: {e}")
-            return self._get_default_candidate_info()
+
     
     def _score_resume(self, text: str, summary: str, required_skills: list, job_id: str):
         """Score resume using LLM with detailed analysis"""
         prompt = PromptTemplate(
             template="""
-            Analyze this resume for the job: {job_id}
+            Analyze this resume summary for the job: {job_id}
             Required skills: {skills}
             
-            Resume content: {text}
             Resume summary: {summary}
             
-            Extract and score (0-100):
-            - Name (as string)
-            - Phone number (as string)
-            - Email (as string)
-            - Current company (as string)
-            - Years of experience (as string, e.g., "5 years")
-            - Matching skills from required list (as comma-separated string)
-            - Overall match score (0-100) based on skills and experience relevance (as integer)
+            EXTRACT EXACTLY:
+            - name: Full candidate name (look for "Name:", "Full Name:", or person's name at start)
+            - phone: Phone number (look for "Phone:", mobile numbers, contact numbers)
+            - email: Email address (look for "Email:", @ symbols, email patterns)
+            - current_company: Current/recent employer (look for "Company:", "Current Company:", employer names)
+            - experience_years: Total years of experience (look for "Experience:", "years", calculate from dates)
+            - matching_skills: Skills from required list that appear in summary (comma-separated)
+            - match_score: Score 0-100 based on skill matches and experience relevance
             
-            Use "Not found" for missing info. Ensure all fields except match_score are strings.
+            Search thoroughly in the summary text. Use "Not found" only if truly missing.
             
             {format_instructions}
             """,
-            input_variables=["text", "summary", "skills", "job_id"],
+            input_variables=["summary", "skills", "job_id"],
             partial_variables={"format_instructions": self.parser.get_format_instructions()}
         )
         
         try:
             chain = prompt | self.llm | self.parser
             result = chain.invoke({
-                "text": text[:3000], 
-                "summary": summary[:1000],
+                "summary": summary[:MAX_SUMMARY_LENGTH],
                 "skills": ", ".join(required_skills),
                 "job_id": job_id
             })
             
-            # Ensure all fields are strings except match_score
             if isinstance(result, dict):
-                # Convert lists to comma-separated strings
-                if isinstance(result.get('matching_skills'), list):
-                    result['matching_skills'] = ", ".join(result['matching_skills'])
-                
-                # Ensure experience_years is string
-                if isinstance(result.get('experience_years'), (int, float)):
-                    result['experience_years'] = str(result['experience_years'])
-                
-                # Ensure match_score is integer
-                if 'match_score' in result:
-                    try:
-                        result['match_score'] = int(result['match_score'])
-                    except:
-                        result['match_score'] = 0
+                # Ensure proper data types
+                for key, value in result.items():
+                    if key == 'match_score':
+                        try:
+                            result[key] = int(value)
+                        except:
+                            result[key] = 0
+                    elif isinstance(value, list):
+                        result[key] = ", ".join(str(v) for v in value)
+                    else:
+                        result[key] = str(value) if value is not None else "Not found"
                         
                 return result
             
@@ -217,44 +150,35 @@ class SearchService:
         }
     
     def _generate_markdown_report(self, job_id: str, skills: list, summaries: list) -> str:
-        """Generate markdown report from resume summaries"""
+        """Generate crisp markdown report from resume summaries"""
         try:
-            # Create summary vectorstore
-            from langchain.schema import Document
-            
             if not summaries:
-                return "# Candidate Search Report\n\nNo candidate summaries available."
+                return "# Candidate Search Report\n\nNo candidates found."
             
-            # Create documents from summaries
-            summary_docs = [Document(page_content=summary) for summary in summaries]
-            
-            # Create temporary vectorstore for summaries
-            summary_vectorstore = FAISS.from_documents(summary_docs, self.embeddings)
-            retriever = summary_vectorstore.as_retriever(search_kwargs={"k": len(summaries)})
-            
-            # Create query for retrieval
-            query = f"Job position: {job_id}. Required skills: {', '.join(skills)}"
-            
-            # Retrieve relevant summaries
-            retrieved_docs = retriever.get_relevant_documents(query)
-            retrieved_summaries = [doc.page_content for doc in retrieved_docs]
-            
-            # Generate report using LLM
             prompt = PromptTemplate(
                 template="""
-                Generate a comprehensive markdown report for the job position: {job_id}
-                Required skills: {skills}
+                Create a crisp executive report for: {job_id}
+                Required Skills: {skills}
                 
-                Based on the following candidate resume summaries:
+                Candidate Summaries:
                 {summaries}
                 
-                Create a professional report with:
-                1. Executive Summary
-                2. Top Candidates Overview
-                3. Skills Analysis
-                4. Recommendations
+                Generate a concise markdown report with:
+                ## Executive Summary
+                - Total candidates analyzed
+                - Key findings (2-3 bullet points)
                 
-                Use proper markdown formatting with headers, bullet points, and emphasis.
+                ## Top Candidates
+                - List top 3-5 candidates with name and key strengths
+                
+                ## Skills Gap Analysis
+                - Most common skills found
+                - Missing critical skills
+                
+                ## Recommendation
+                - One paragraph with hiring recommendation
+                
+                Keep it under 300 words total.
                 """,
                 input_variables=["job_id", "skills", "summaries"]
             )
@@ -262,11 +186,10 @@ class SearchService:
             response = self.llm.invoke(prompt.format(
                 job_id=job_id,
                 skills=", ".join(skills),
-                summaries="\n\n".join(retrieved_summaries)
+                summaries="\n\n".join(summaries[:10])
             ))
             
             return response.content
             
         except Exception as e:
-            print(f"Report generation error: {e}")
-            return f"# Candidate Search Report\n\nReport generation failed: {str(e)}"
+            return f"# Report Generation Failed\n\nError: {str(e)}"

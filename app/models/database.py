@@ -1,9 +1,10 @@
 import sqlite3
 import os
+from config import DATABASE_PATH
 
 def init_db():
     """Initialize SQLite database with documents table"""
-    conn = sqlite3.connect('documents.db')
+    conn = sqlite3.connect(DATABASE_PATH)
     cursor = conn.cursor()
     
     cursor.execute('''

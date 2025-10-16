@@ -11,6 +11,7 @@ from services.search_service import SearchService
 from models.database import init_db
 from models.schemas import DocumentResponse, ProcessResponse
 from models.hr_schemas import SearchRequest, SearchResponse, CandidateInfo
+from config import DATABASE_PATH, RESUME_FOLDER
 
 
 app = FastAPI(title="Document Processing API", version="1.0.0")
@@ -41,7 +42,7 @@ async def upload_multiple_documents(files: List[UploadFile] = File(...)):
         
         try:
             # Check if filename already exists
-            conn = sqlite3.connect('documents.db')
+            conn = sqlite3.connect(DATABASE_PATH)
             cursor = conn.cursor()
             cursor.execute("SELECT doc_id FROM documents WHERE filename = ?", (file.filename,))
             existing = cursor.fetchone()
@@ -61,8 +62,8 @@ async def upload_multiple_documents(files: List[UploadFile] = File(...)):
             upload_time = datetime.now().isoformat()
             
             # Save file to Resume Database folder
-            file_path = f"Resume Database/{file.filename}"
-            os.makedirs("Resume Database", exist_ok=True)
+            file_path = f"{RESUME_FOLDER}/{file.filename}"
+            os.makedirs(RESUME_FOLDER, exist_ok=True)
             
             with open(file_path, "wb") as buffer:
                 content = await file.read()
@@ -106,7 +107,7 @@ async def process_documents(doc_id: str):
     """Process document and create vector store"""
     try:
         # Get document info from database
-        conn = sqlite3.connect('documents.db')
+        conn = sqlite3.connect(DATABASE_PATH)
         cursor = conn.cursor()
         cursor.execute("SELECT filename FROM documents WHERE doc_id = ?", (doc_id,))
         result = cursor.fetchone()
@@ -115,7 +116,7 @@ async def process_documents(doc_id: str):
             raise HTTPException(status_code=404, detail="Document not found")
         
         filename = result[0]
-        file_path = f"Resume Database/{filename}"
+        file_path = f"{RESUME_FOLDER}/{filename}"
         
         if not os.path.exists(file_path):
             raise HTTPException(status_code=404, detail="File not found")
@@ -144,7 +145,7 @@ async def process_documents(doc_id: str):
     
     except Exception as e:
         # Update status to failed
-        conn = sqlite3.connect('documents.db')
+        conn = sqlite3.connect(DATABASE_PATH)
         cursor = conn.cursor()
         cursor.execute("UPDATE documents SET extraction_status = ? WHERE doc_id = ?", 
                       ('failed', doc_id))
@@ -155,7 +156,7 @@ async def process_documents(doc_id: str):
 @app.get("/documents/{doc_id}", response_model=DocumentResponse)
 async def get_document_status(doc_id: str):
     """Get document status"""
-    conn = sqlite3.connect('documents.db')
+    conn = sqlite3.connect(DATABASE_PATH)
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,))
     result = cursor.fetchone()
@@ -217,17 +218,14 @@ async def search_candidates(request: SearchRequest):
 
 @app.post("/generate_report")
 async def generate_report(request: SearchRequest):
-    """Generate detailed markdown report on demand"""
+    """Generate crisp markdown report on demand"""
     try:
-        conn = sqlite3.connect('documents.db')
-        cursor = conn.cursor()
-        cursor.execute("SELECT filename, resume_summary FROM documents WHERE extraction_status = 'completed' LIMIT ?", (request.top_k,))
-        results = cursor.fetchall()
-        conn.close()
+        candidates, _ = search_service.search_resumes(request.job_id, request.skills, request.top_k)
         
-        summaries = [f"**{filename}**: {summary}" for filename, summary in results if summary]
+        summaries = [f"**{c['name']} ({c['filename']})**: {c['resume_summary'][:200]}..." 
+                    for c in candidates if c.get('resume_summary')]
+        
         report = search_service._generate_markdown_report(request.job_id, request.skills, summaries)
-        
         return {"markdown_report": report}
         
     except Exception as e:
@@ -237,14 +235,14 @@ async def generate_report(request: SearchRequest):
 async def process_all_pending():
     """Process all pending documents"""
     try:
-        conn = sqlite3.connect('documents.db')
+        conn = sqlite3.connect(DATABASE_PATH)
         cursor = conn.cursor()
         cursor.execute("SELECT doc_id, filename FROM documents WHERE extraction_status = 'pending'")
         pending_docs = cursor.fetchall()
         
         results = []
         for doc_id, filename in pending_docs:
-            file_path = f"Resume Database/{filename}"
+            file_path = f"{RESUME_FOLDER}/{filename}"
             
             # Update to processing
             cursor.execute("UPDATE documents SET extraction_status = ? WHERE doc_id = ?", 

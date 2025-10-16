@@ -5,20 +5,21 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface.embeddings import HuggingFaceEmbeddings
 from langchain_groq import ChatGroq
 from langchain.prompts import PromptTemplate
+from config import *
 
 class DocumentService:
     def __init__(self):
-        self.embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-mpnet-base-v2")
+        self.embeddings = HuggingFaceEmbeddings(model_name=EMBEDDINGS_MODEL)
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=1000,
             chunk_overlap=200
         )
         self.llm = ChatGroq(
-                model="llama-3.1-8b-instant",
-                temperature=0,
-                api_key="...."
+                model=LLM_MODEL,
+                temperature=LLM_TEMPERATURE,
+                api_key=GROQ_API_KEY
             )
-        self.vectorstore_path = "vector_stores/resume_vectorstore"
+        self.vectorstore_path = VECTORSTORE_PATH
         
     async def process_document(self, file_path: str, doc_id: str) -> tuple:
         """Process PDF document and append to common vector store"""
@@ -66,22 +67,31 @@ class DocumentService:
             prompt = PromptTemplate(
                 input_variables=["text"],
                 template="""
-                Create a detailed professional summary of this resume including:
-                - Name and contact information
-                - Professional title/role
-                - Years of experience
-                - Key skills and technologies
-                - Education background
+                Extract and summarize this resume with CLEAR identification of:
+                
+                CONTACT INFO:
+                - Full Name: [Extract exact name]
+                - Phone: [Extract phone number with country code if available]
+                - Email: [Extract email address]
+                
+                PROFESSIONAL INFO:
+                - Current Company: [Extract current/most recent employer]
+                - Job Title: [Extract current/recent position]
+                - Total Experience: [Calculate years of experience]
+                - Key Skills: [List technical skills, programming languages, tools]
+                
+                BACKGROUND:
+                - Education details
                 - Notable achievements
-                - Current/recent company
+                - Career progression
                 
                 Resume text: {text}
                 
-                Provide a comprehensive summary in paragraph format.
+                Format as a comprehensive summary ensuring contact details and professional info are clearly stated.
                 """
             )
             
-            response = self.llm.invoke(prompt.format(text=text[:4000]))  # Limit text length
+            response = self.llm.invoke(prompt.format(text=text[:MAX_SUMMARY_LENGTH*2]))
             return response.content if response.content else "Summary not available"
             
         except Exception as e:
